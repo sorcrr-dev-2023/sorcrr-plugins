@@ -13,6 +13,7 @@ import {
 } from "./sorcrr-token.mjs";
 
 const nativeClient = "sorcrr-gtm-mcp";
+const defaultAppBaseUrl = "https://app.sorcrr.com";
 
 main().catch((error) => {
   console.error(error?.message || "Sorcrr GTM login failed");
@@ -42,8 +43,14 @@ async function main() {
     return;
   }
 
-  const { token, refreshToken, expiresAt } = await runGoogleOAuthLogin({
+  // Owner 2026-12-04: "we should also do sign in without google now before
+  // testing and launch". By default the person signs in on Sorcrr's own
+  // /connect page, the way they sign in to the app, and approves once;
+  // --google keeps the direct Google sign-in.
+  const login = options.google ? runGoogleOAuthLogin : runAppConnectLogin;
+  const { token, refreshToken, expiresAt } = await login({
     apiBaseUrl,
+    appBaseUrl: (options.appBaseUrl || defaultAppBaseUrl).replace(/\/+$/, ""),
     noOpen: options.noOpen,
   });
   // The access token and, owner-only beside it, the refresh token that lets
@@ -61,6 +68,77 @@ async function main() {
       2,
     ),
   );
+}
+
+/**
+ * Sign in on Sorcrr's /connect page: any way the app signs in, then one
+ * approval. The page asks Backend for a one-time code (60 seconds, single
+ * use, bound to this client, this loopback redirect and this PKCE
+ * challenge) and sends the browser back here; this helper checks the state
+ * and redeems the code at /auth/oauth/exchange.
+ */
+async function runAppConnectLogin({ apiBaseUrl, appBaseUrl, noOpen }) {
+  const codeVerifier = base64url(crypto.randomBytes(48));
+  const codeChallenge = base64url(
+    crypto.createHash("sha256").update(codeVerifier).digest(),
+  );
+  const state = base64url(crypto.randomBytes(32));
+  const server = createServer();
+  const callback = await listenForCallback(server);
+  const redirectUri = `http://127.0.0.1:${callback.port}/callback`;
+  const connectUrl = new URL(`${appBaseUrl}/connect`);
+  connectUrl.searchParams.set("client", nativeClient);
+  connectUrl.searchParams.set("redirect_uri", redirectUri);
+  connectUrl.searchParams.set("code_challenge", codeChallenge);
+  connectUrl.searchParams.set("code_challenge_method", "S256");
+  connectUrl.searchParams.set("state", state);
+  callback.expect(state);
+
+  console.error("Opening Sorcrr in your browser. Sign in, then approve the connection.");
+  console.error(connectUrl.toString());
+  if (!noOpen) {
+    await openUrl(connectUrl.toString()).catch((error) => {
+      console.error(`Could not open browser automatically: ${error.message}`);
+      console.error("Paste the URL above into your browser to continue.");
+    });
+  } else {
+    console.error("Paste the URL above into your browser to continue.");
+  }
+
+  const { code, returnedState } = await callback.wait();
+  if (returnedState !== state) {
+    throw new Error("Sign-in state mismatch. Refusing to exchange the code.");
+  }
+  return exchangeCode(apiBaseUrl, {
+    provider: "sorcrr",
+    code,
+    code_verifier: codeVerifier,
+    client_id: nativeClient,
+    redirect_uri: redirectUri,
+  });
+}
+
+async function exchangeCode(apiBaseUrl, body) {
+  const exchange = await fetch(`${apiBaseUrl}/auth/oauth/exchange`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const answer = await exchange.json().catch(() => ({}));
+  if (!exchange.ok) {
+    throw new Error(
+      `Sorcrr sign-in exchange failed (${exchange.status}): ${JSON.stringify(answer?.error ?? answer?.code ?? exchange.status)}`,
+    );
+  }
+  const token = extractAccessToken(answer);
+  if (!token) {
+    throw new Error("Sorcrr sign-in exchange did not return tokens.accessToken.");
+  }
+  return {
+    token,
+    refreshToken: extractRefreshToken(answer),
+    expiresAt: jwtExpiresAt(token),
+  };
 }
 
 async function runGoogleOAuthLogin({ apiBaseUrl, noOpen }) {
@@ -82,6 +160,7 @@ async function runGoogleOAuthLogin({ apiBaseUrl, noOpen }) {
   authUrl.searchParams.set("code_challenge", codeChallenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
   authUrl.searchParams.set("state", state);
+  callback.expect(state);
 
   console.error("Opening Sorcrr Google OAuth sign-in...");
   console.error(authUrl.toString());
@@ -98,32 +177,11 @@ async function runGoogleOAuthLogin({ apiBaseUrl, noOpen }) {
   if (returnedState !== state) {
     throw new Error("OAuth state mismatch. Refusing to exchange code.");
   }
-
-  const exchange = await fetch(`${apiBaseUrl}/auth/oauth/exchange`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      provider: "google",
-      code,
-      code_verifier: codeVerifier,
-    }),
+  return exchangeCode(apiBaseUrl, {
+    provider: "google",
+    code,
+    code_verifier: codeVerifier,
   });
-  const body = await exchange.json().catch(() => ({}));
-  if (!exchange.ok) {
-    throw new Error(
-      `Sorcrr OAuth exchange failed (${exchange.status}): ${JSON.stringify(body)}`,
-    );
-  }
-
-  const token = extractAccessToken(body);
-  if (!token) {
-    throw new Error("Sorcrr OAuth exchange did not return tokens.accessToken.");
-  }
-  return {
-    token,
-    refreshToken: extractRefreshToken(body),
-    expiresAt: jwtExpiresAt(token),
-  };
 }
 
 async function listenForCallback(server) {
@@ -133,6 +191,11 @@ async function listenForCallback(server) {
     resolveWait = resolve;
     rejectWait = reject;
   });
+  // Only the answer carrying this sign-in's state ends the wait; any other
+  // request to /callback (another local page or process) is refused and the
+  // helper keeps listening until the timeout (independent review
+  // 2026-12-04).
+  let expectedState = null;
   const timeout = setTimeout(() => {
     rejectWait(new Error("Timed out waiting for Sorcrr OAuth callback."));
     server.close();
@@ -147,18 +210,33 @@ async function listenForCallback(server) {
     const error = url.searchParams.get("error");
     const code = url.searchParams.get("code");
     const returnedState = url.searchParams.get("state");
-    if (error || !code || !returnedState) {
+    if (!expectedState || returnedState !== expectedState) {
       res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end(
-        "<h1>Sorcrr sign-in failed</h1><p>You can close this tab and retry from the terminal.</p>",
+        "<h1>Not this sign-in</h1><p>This answer does not belong to the sign-in waiting in your terminal.</p>",
       );
-      rejectWait(new Error(error || "OAuth callback was missing code/state."));
+      return;
+    }
+    clearTimeout(timeout);
+    if (error || !code) {
+      const declined = error === "access_denied";
+      res.writeHead(400, { "content-type": "text/html; charset=utf-8" }).end(
+        declined
+          ? "<h1>Not connected</h1><p>You can close this tab.</p>"
+          : "<h1>Sorcrr sign-in failed</h1><p>You can close this tab and retry from the terminal.</p>",
+      );
+      rejectWait(
+        new Error(
+          declined
+            ? "Not connected: the connection was cancelled in the browser."
+            : error || "OAuth callback was missing code/state.",
+        ),
+      );
       server.close();
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
       "<h1>Sorcrr sign-in complete</h1><p>You can close this tab and return to your agent.</p>",
     );
-    clearTimeout(timeout);
     resolveWait({ code, returnedState });
     server.close();
   });
@@ -171,6 +249,10 @@ async function listenForCallback(server) {
   const address = server.address();
   return {
     port: address.port,
+    /** The state this sign-in sent; set before the browser opens. */
+    expect: (state) => {
+      expectedState = state;
+    },
     wait: () => waitPromise,
   };
 }
@@ -224,6 +306,8 @@ function base64url(buffer) {
 function parseArgs(args) {
   const options = {
     apiBaseUrl: "",
+    appBaseUrl: "",
+    google: false,
     tokenFile: "",
     noOpen: false,
     printToken: false,
@@ -231,6 +315,8 @@ function parseArgs(args) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--api-base-url") options.apiBaseUrl = args[++i] || "";
+    else if (arg === "--app-base-url") options.appBaseUrl = args[++i] || "";
+    else if (arg === "--google") options.google = true;
     else if (arg === "--token-file") options.tokenFile = args[++i] || "";
     else if (arg === "--no-open") options.noOpen = true;
     else if (arg === "--print-token") options.printToken = true;
@@ -246,10 +332,11 @@ function parseArgs(args) {
 
 function printHelp() {
   console.log(`Usage:
-  ${scriptName()} [--api-base-url https://api.sorcrr.com] [--token-file ~/.config/sorcrr/gtm.jwt] [--no-open]
+  ${scriptName()} [--google] [--api-base-url https://api.sorcrr.com] [--app-base-url https://app.sorcrr.com] [--token-file ~/.config/sorcrr/gtm.jwt] [--no-open]
   ${scriptName()} --print-token [--token-file ~/.config/sorcrr/gtm.jwt]
 
-Runs the real Sorcrr Google OAuth flow and stores a short-lived operator JWT for the GTM MCP connector.`);
+Opens Sorcrr in your browser: sign in the way you usually do and approve the connection once. Stores the sign-in for the Sorcrr connector on this computer.
+--google signs in directly with Google instead.`);
 }
 
 function scriptName() {

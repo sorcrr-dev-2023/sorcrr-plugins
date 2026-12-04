@@ -30,9 +30,10 @@ Then turn on Sorcrr in Codex's plugin list.
 ## Sign in
 
 The first time your agent uses Sorcrr, it shows you a sign-in command
-(`node ".../sorcrr-gtm-login.mjs"`). Run it in a terminal. It opens the Sorcrr
-Google sign-in in your browser and keeps your sign-in on this computer, in
-`~/.config/sorcrr/`, renewing it on its own. Your agent never signs in for
+(`node ".../sorcrr-gtm-login.mjs"`). Run it in a terminal. It opens Sorcrr in
+your browser: sign in the way you usually do (email, phone or Google) and
+approve the connection once. Your sign-in is kept on this computer, in
+`~/.config/sorcrr/`, and renews on its own. Your agent never signs in for
 you. To sign out on this computer, delete `gtm.jwt` and `gtm.jwt.refresh` in
 that folder.
 
