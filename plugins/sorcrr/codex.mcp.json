@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "sorcrr": {
+      "command": "node",
+      "args": ["./sorcrr-gtm-mcp-server.mjs"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

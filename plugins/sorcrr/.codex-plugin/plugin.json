@@ -1,0 +1,27 @@
+{
+  "name": "sorcrr",
+  "version": "0.3.0",
+  "description": "Sorcrr for Codex: the operator's GTM pipeline and their own Sorcrr memory through the Sorcrr MCP connector. The server's usage guide sets the rules.",
+  "author": { "name": "Sorcrr" },
+  "homepage": "https://sorcrr.com",
+  "keywords": ["sorcrr", "gtm", "memory", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./codex.mcp.json",
+  "interface": {
+    "displayName": "Sorcrr",
+    "shortDescription": "The operator's Sorcrr GTM pipeline and memory.",
+    "longDescription": "Connects Codex to Sorcrr as the signed-in operator: GTM leads, research, outreach drafts, logged touches, replies and results, and the operator's own Sorcrr memory (notes and current facts) at a company where they hold an operating role. The tools read and record; a person sends every message. The Sorcrr server's usage guide, sent with the connection, says when to recall, remember and forget.",
+    "developerName": "Sorcrr",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Write"],
+    "websiteURL": "https://sorcrr.com",
+    "composerIcon": "./assets/sorcrr-logo-dark.png",
+    "logo": "./assets/sorcrr-logo-dark.png",
+    "logoDark": "./assets/sorcrr-logo-dark.png",
+    "defaultPrompt": [
+      "What's on my Sorcrr GTM plan today?",
+      "What did I decide about this in Sorcrr?",
+      "Keep this decision in my Sorcrr memory."
+    ]
+  }
+}

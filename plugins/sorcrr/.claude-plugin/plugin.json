@@ -1,0 +1,14 @@
+{
+  "name": "sorcrr",
+  "version": "0.3.0",
+  "description": "Sorcrr for Claude Code: the operator's GTM pipeline and their own Sorcrr memory through the Sorcrr MCP connector. The server's usage guide sets the rules.",
+  "author": { "name": "Sorcrr" },
+  "homepage": "https://sorcrr.com",
+  "keywords": ["sorcrr", "gtm", "memory", "mcp"],
+  "mcpServers": {
+    "sorcrr": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/sorcrr-gtm-mcp-server.mjs"]
+    }
+  }
+}

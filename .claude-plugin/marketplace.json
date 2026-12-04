@@ -1,0 +1,13 @@
+{
+  "name": "sorcrr",
+  "owner": {
+    "name": "Sorcrr"
+  },
+  "plugins": [
+    {
+      "name": "sorcrr",
+      "source": "./plugins/sorcrr",
+      "description": "The Sorcrr MCP connector, its sign-in helper and a skill that says when to use it."
+    }
+  ]
+}

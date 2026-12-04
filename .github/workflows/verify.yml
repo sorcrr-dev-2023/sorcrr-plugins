@@ -1,0 +1,19 @@
+# Every file here is generated from Sorcrr's own source and listed in
+# MANIFEST.sha256. A file that is changed, missing or not listed fails.
+name: verify
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every file is the published one
+        run: |
+          sha256sum --check --strict --quiet MANIFEST.sha256
+          git ls-files | grep -vx 'MANIFEST.sha256' | sort > "$RUNNER_TEMP/tracked"
+          sed 's/^[0-9a-f]\{64\}  //' MANIFEST.sha256 | sort > "$RUNNER_TEMP/listed"
+          diff -u "$RUNNER_TEMP/listed" "$RUNNER_TEMP/tracked"

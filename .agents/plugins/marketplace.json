@@ -1,0 +1,20 @@
+{
+  "name": "sorcrr",
+  "interface": {
+    "displayName": "Sorcrr"
+  },
+  "plugins": [
+    {
+      "name": "sorcrr",
+      "source": {
+        "source": "local",
+        "path": "./plugins/sorcrr"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
