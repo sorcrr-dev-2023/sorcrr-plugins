@@ -1,9 +1,12 @@
 # Sorcrr for Claude Code and Codex
 
 This plugin connects your AI agent to your Sorcrr account: your GTM pipeline
-(leads, research, outreach drafts, logged touches, replies and results) and
-your own Sorcrr memory. The agent works as you, with what your Sorcrr account
-allows. It records your work and never sends a message for you.
+(leads, research, outreach drafts, logged touches, replies and results), your
+team's tasks, your company's private hiring board, your Books, your campaigns
+as a creator, the places where you post, and your own Sorcrr memory. The agent
+works as you, with what your Sorcrr account allows. It records your work and
+never sends a message for you. When you give a teammate a task or a lead,
+Sorcrr tells them that it came from you.
 
 You need Node.js 20 or newer.
 

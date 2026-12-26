@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
 import readline from "node:readline";
 import { promisify } from "node:util";
 import {
@@ -54,6 +55,11 @@ function errorResponse(id, code, message, data) {
   });
 }
 
+// The MCP client that opened this connector (`clientInfo.name` of the
+// `initialize` request), sent on every call so Sorcrr's activity feed can name
+// the agent after it. A name only, never a credential.
+let mcpClientName = "";
+
 async function sorcrrFetch(path, init = {}) {
   const { token, refreshNote } = await getAccessToken();
   if (!token) {
@@ -72,6 +78,7 @@ async function sorcrrFetch(path, init = {}) {
     headers: {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
+      ...(mcpClientName ? { "x-sorcrr-mcp-client": mcpClientName } : {}),
       ...(init.headers || {}),
     },
   });
@@ -141,6 +148,152 @@ async function hostedInstructions(params) {
     reason = String(error?.message || "Sorcrr could not be reached.").slice(0, 800);
   }
   return `Sorcrr's usage guide could not be loaded: ${reason} Until it loads, use Sorcrr tools only when the operator asks.`;
+}
+
+/**
+ * `desk.records` with `screenshotPath` (desk types phase 2): the connector
+ * reads the file on this computer, uploads it privately through Sorcrr's own
+ * upload (Backend `POST /media/chat/upload/signedUrl`, folder
+ * `feedback-attachments`, the same sign-in as every call here) and sends its
+ * key instead of the path: in `video.attachmentKey` for a creator's video,
+ * else in `attachmentKeys`. `market.campaigns` (a creator's post or views)
+ * takes the same upload as `screenshotKey`. Nothing is saved unless the upload
+ * worked; the error says so and that the screenshot can be added in the app.
+ */
+const SCREENSHOT_TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+const SCREENSHOT_UPLOAD_HOST = "storage.googleapis.com";
+/** The tools whose `screenshotPath` this connector uploads: the code each answers for a bad file, and where the image goes. */
+const SCREENSHOT_TOOLS = {
+  "desk.records": { invalidCode: "DESK_RECORD_INVALID", place: "card" },
+  "market.campaigns": { invalidCode: "MARKET_CAMPAIGN_INPUT_INVALID", place: "campaign" },
+};
+
+class ScreenshotRefusal extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function screenshotTypeMatches(type, bytes) {
+  const head = bytes.subarray(0, 12);
+  if (type === "image/png") {
+    return head.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+  }
+  if (type === "image/jpeg") {
+    return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  }
+  return (
+    head.subarray(0, 4).toString("latin1") === "RIFF" &&
+    head.subarray(8, 12).toString("latin1") === "WEBP"
+  );
+}
+
+function unwrapEnvelope(body) {
+  return body && typeof body === "object" && "success" in body && "data" in body
+    ? body.data
+    : body;
+}
+
+/** The signed upload URL goes to Google Cloud Storage, or to the API host itself (a local bench). */
+function trustedUploadUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.origin === new URL(baseUrl).origin) return true;
+  return url.protocol === "https:" && url.hostname === SCREENSHOT_UPLOAD_HOST;
+}
+
+async function withUploadedScreenshot(tool, args) {
+  const { invalidCode, place } = SCREENSHOT_TOOLS[tool];
+  const addInApp = `Nothing was saved. Save again without screenshotPath, or add the screenshot to the ${place} in the Sorcrr app.`;
+  const { screenshotPath, ...rest } = args;
+  const path = typeof screenshotPath === "string" ? screenshotPath.trim() : "";
+  const type = SCREENSHOT_TYPES[extname(path).toLowerCase()];
+  if (!type) {
+    throw new ScreenshotRefusal(
+      `screenshotPath must be a .png, .jpg, .jpeg or .webp file. ${addInApp}`,
+      invalidCode,
+    );
+  }
+  let bytes;
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size === 0 || info.size > SCREENSHOT_MAX_BYTES) {
+      throw new ScreenshotRefusal(
+        `screenshotPath must be an image file of at most 5 MB. ${addInApp}`,
+        invalidCode,
+      );
+    }
+    bytes = await readFile(path);
+  } catch (error) {
+    if (error instanceof ScreenshotRefusal) throw error;
+    throw new ScreenshotRefusal(
+      `screenshotPath could not be read on this computer. ${addInApp}`,
+      invalidCode,
+    );
+  }
+  if (!screenshotTypeMatches(type, bytes)) {
+    throw new ScreenshotRefusal(
+      `screenshotPath is not the image its name says. ${addInApp}`,
+      invalidCode,
+    );
+  }
+  let slot;
+  try {
+    slot = unwrapEnvelope(
+      await sorcrrFetch("/media/chat/upload/signedUrl", {
+        method: "POST",
+        body: JSON.stringify({ folder: "feedback-attachments", contentType: type }),
+      }),
+    );
+  } catch (error) {
+    throw new ScreenshotRefusal(
+      `The screenshot was not uploaded: ${String(error?.message || "Sorcrr refused the upload").slice(0, 300)} ${addInApp}`,
+    );
+  }
+  if (
+    typeof slot?.key !== "string" ||
+    !slot.key.startsWith("feedback-attachments/") ||
+    typeof slot?.signedUrl !== "string" ||
+    !trustedUploadUrl(slot.signedUrl)
+  ) {
+    throw new ScreenshotRefusal(
+      `The screenshot was not uploaded: Sorcrr's upload answer was not usable. ${addInApp}`,
+    );
+  }
+  let put;
+  try {
+    put = await fetch(slot.signedUrl, {
+      method: "PUT",
+      headers: { "content-type": type },
+      body: bytes,
+    });
+  } catch {
+    put = undefined;
+  }
+  if (!put?.ok) {
+    throw new ScreenshotRefusal(
+      `The screenshot was not uploaded (${put ? put.status : "no answer"}). ${addInApp}`,
+    );
+  }
+  if (tool === "market.campaigns") return { ...rest, screenshotKey: slot.key };
+  if (rest.video && typeof rest.video === "object") {
+    return { ...rest, video: { ...rest.video, attachmentKey: slot.key } };
+  }
+  const keys = Array.isArray(rest.attachmentKeys) ? rest.attachmentKeys : [];
+  return { ...rest, attachmentKeys: [...keys, slot.key] };
 }
 
 /**
@@ -223,6 +376,10 @@ async function handle(message) {
     case "notifications/initialized":
       return undefined;
     case "initialize":
+      mcpClientName = String(message?.params?.clientInfo?.name ?? "")
+        .replace(/[^\x20-\x7e]/g, "")
+        .trim()
+        .slice(0, 120);
       return response(id, {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
@@ -236,9 +393,24 @@ async function handle(message) {
       return forward(id, await bridge("tools/list", {}));
     case "tools/call": {
       const name = message?.params?.name;
-      const args = message?.params?.arguments || {};
+      let args = message?.params?.arguments || {};
       if (!name) {
         return errorResponse(id, -32602, "tools/call requires params.name");
+      }
+      if (Object.hasOwn(SCREENSHOT_TOOLS, name) && args.screenshotPath !== undefined) {
+        try {
+          args = await withUploadedScreenshot(name, args);
+        } catch (error) {
+          if (!(error instanceof ScreenshotRefusal)) throw error;
+          return errorResponse(
+            id,
+            -32000,
+            error.message,
+            error.code
+              ? { response: { code: error.code, field: "screenshotPath" } }
+              : { response: { field: "screenshotPath" } },
+          );
+        }
       }
       return forward(id, await bridge("tools/call", { name, arguments: args }));
     }
